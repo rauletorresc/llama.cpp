@@ -249,6 +249,10 @@ set   (GGML_METAL_TARGET_OS "macos" CACHE STRING
 option(GGML_OPENMP                          "ggml: use OpenMP"                                ON)
 option(GGML_OPENMP_FETCH                    "ggml: fetch LLVM OpenMP"                         OFF)
 option(GGML_OPENMP_BACKEND                  "ggml: use OpenMP target offload backend"         OFF)
+set   (GGML_OPENMP_OFFLOAD_ARCH "native" CACHE STRING
+                                            "ggml: OpenMP target offload architecture (e.g. sm_86, gfx1100, native)")
+set   (GGML_OPENMP_CUDA_PATH ""          CACHE PATH
+                                            "ggml: optional CUDA toolkit path for Clang NVPTX OpenMP offload")
 option(GGML_RPC                             "ggml: use RPC"                                   OFF)
 option(GGML_SYCL                            "ggml: use SYCL"                                  OFF)
 option(GGML_SYCL_F16                        "ggml: use 16 bit floats for sycl calculations"   OFF)

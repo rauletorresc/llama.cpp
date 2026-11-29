@@ -2,6 +2,25 @@
 #include "ggml-backend-impl.h"
 #include "ggml-impl.h"
 
+#include <omp.h>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+struct ggml_backend_openmp_device_context {
+    int                             device_num;
+    std::string                     name;
+    std::string                     description;
+    struct ggml_backend_buffer_type buft;
+};
+
+struct ggml_backend_openmp_reg_context {
+    std::vector<ggml_backend_dev_t>                              devices;
+    std::vector<std::unique_ptr<ggml_backend_device>>            device_storage;
+    std::vector<std::unique_ptr<ggml_backend_openmp_device_context>> device_contexts;
+};
+
 //
 // buffer interface
 //
@@ -68,8 +87,8 @@ static const struct ggml_backend_buffer_i ggml_backend_openmp_buffer_i = {
 //
 
 static const char * ggml_backend_openmp_buffer_type_get_name(ggml_backend_buffer_type_t buft) {
-    GGML_UNUSED(buft);
-    return "OpenMP";
+    ggml_backend_openmp_device_context * ctx = (ggml_backend_openmp_device_context *) buft->context;
+    return ctx->name.c_str();
 }
 
 static ggml_backend_buffer_t ggml_backend_openmp_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
@@ -107,8 +126,7 @@ static ggml_guid_t ggml_backend_openmp_guid(void) {
 }
 
 static const char * ggml_backend_openmp_get_name(ggml_backend_t backend) {
-    GGML_UNUSED(backend);
-    return "OpenMP";
+    return ggml_backend_dev_name(backend->device);
 }
 
 static void ggml_backend_openmp_free(ggml_backend_t backend) {
@@ -162,13 +180,13 @@ static const struct ggml_backend_i ggml_backend_openmp_i = {
 //
 
 static const char * ggml_backend_openmp_device_get_name(ggml_backend_dev_t dev) {
-    GGML_UNUSED(dev);
-    return "OpenMP";
+    ggml_backend_openmp_device_context * ctx = (ggml_backend_openmp_device_context *) dev->context;
+    return ctx->name.c_str();
 }
 
 static const char * ggml_backend_openmp_device_get_description(ggml_backend_dev_t dev) {
-    GGML_UNUSED(dev);
-    return "OpenMP target device (to be implemented)";
+    ggml_backend_openmp_device_context * ctx = (ggml_backend_openmp_device_context *) dev->context;
+    return ctx->description.c_str();
 }
 
 static void ggml_backend_openmp_device_get_memory(ggml_backend_dev_t dev, size_t * free, size_t * total) {
@@ -206,13 +224,8 @@ static ggml_backend_t ggml_backend_openmp_device_init_backend(ggml_backend_dev_t
 }
 
 static ggml_backend_buffer_type_t ggml_backend_openmp_device_get_buffer_type(ggml_backend_dev_t dev) {
-    static struct ggml_backend_buffer_type ggml_backend_openmp_buffer_type = {
-        /* .iface   = */ ggml_backend_openmp_buffer_type_i,
-        /* .device  = */ dev,
-        /* .context = */ NULL,
-    };
-
-    return &ggml_backend_openmp_buffer_type;
+    ggml_backend_openmp_device_context * ctx = (ggml_backend_openmp_device_context *) dev->context;
+    return &ctx->buft;
 }
 
 static bool ggml_backend_openmp_device_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op) {
@@ -258,21 +271,14 @@ static const char * ggml_backend_openmp_reg_get_name(ggml_backend_reg_t reg) {
 }
 
 static size_t ggml_backend_openmp_reg_get_device_count(ggml_backend_reg_t reg) {
-    // to be implemented (e.g. omp_get_num_devices())
-    GGML_UNUSED(reg);
-    return 1;
+    ggml_backend_openmp_reg_context * ctx = (ggml_backend_openmp_reg_context *) reg->context;
+    return ctx->devices.size();
 }
 
 static ggml_backend_dev_t ggml_backend_openmp_reg_get_device(ggml_backend_reg_t reg, size_t index) {
-    GGML_ASSERT(index == 0);
-
-    static struct ggml_backend_device ggml_backend_openmp_device = {
-        /* .iface   = */ ggml_backend_openmp_device_i,
-        /* .reg     = */ reg,
-        /* .context = */ NULL,
-    };
-
-    return &ggml_backend_openmp_device;
+    ggml_backend_openmp_reg_context * ctx = (ggml_backend_openmp_reg_context *) reg->context;
+    GGML_ASSERT(index < ctx->devices.size());
+    return ctx->devices[index];
 }
 
 static const struct ggml_backend_reg_i ggml_backend_openmp_reg_i = {
@@ -283,13 +289,43 @@ static const struct ggml_backend_reg_i ggml_backend_openmp_reg_i = {
 };
 
 ggml_backend_reg_t ggml_backend_openmp_reg(void) {
-    static struct ggml_backend_reg ggml_backend_openmp_reg = {
+    static struct ggml_backend_openmp_reg_context reg_ctx;
+    static struct ggml_backend_reg reg = {
         /* .api_version = */ GGML_BACKEND_API_VERSION,
         /* .iface       = */ ggml_backend_openmp_reg_i,
-        /* .context     = */ NULL,
+        /* .context     = */ &reg_ctx,
     };
 
-    return &ggml_backend_openmp_reg;
+    static bool initialized = false;
+    if (!initialized) {
+        initialized = true;
+
+        const int n_devices = omp_get_num_devices();
+        for (int i = 0; i < n_devices; i++) {
+            auto dev_ctx = std::make_unique<ggml_backend_openmp_device_context>();
+            dev_ctx->device_num  = i;
+            dev_ctx->name        = "OpenMP" + std::to_string(i);
+            dev_ctx->description = "OpenMP target device " + std::to_string(i);
+
+            auto dev = std::make_unique<ggml_backend_device>(ggml_backend_device {
+                /* .iface   = */ ggml_backend_openmp_device_i,
+                /* .reg     = */ &reg,
+                /* .context = */ dev_ctx.get(),
+            });
+
+            dev_ctx->buft = {
+                /* .iface   = */ ggml_backend_openmp_buffer_type_i,
+                /* .device  = */ dev.get(),
+                /* .context = */ dev_ctx.get(),
+            };
+
+            reg_ctx.devices.push_back(dev.get());
+            reg_ctx.device_storage.push_back(std::move(dev));
+            reg_ctx.device_contexts.push_back(std::move(dev_ctx));
+        }
+    }
+
+    return &reg;
 }
 
 GGML_BACKEND_DL_IMPL(ggml_backend_openmp_reg)
